@@ -15,8 +15,7 @@ final class AssistantChatService {
     private let aiService: AIService
 
     private var requestTimeout: TimeInterval {
-        let stored = UserDefaults.standard.integer(forKey: "EnhancementTimeoutSeconds")
-        return stored > 0 ? TimeInterval(stored) : 7
+        EnhancementRequestSettings.timeout
     }
 
     init(modelContext: ModelContext, aiService: AIService) {
@@ -45,7 +44,8 @@ final class AssistantChatService {
             modelName: modelName,
             messages: chatMessages,
             systemPrompt: systemPrompt,
-            timeout: requestTimeout
+            timeout: requestTimeout,
+            retryOnTimeout: EnhancementRequestSettings.retryOnTimeout
         )
 
         return Reply(

@@ -43,6 +43,7 @@ private final class TranscribeCppDownloadOperation: NSObject, URLSessionDataDele
     private var response: HTTPURLResponse?
     private var totalBytesWritten: Int64 = 0
     private var lastReportedFraction = 0.0
+    private var lastReportedAt: ContinuousClock.Instant?
     private var isCancelled = false
     private var isCompleted = false
 
@@ -129,6 +130,7 @@ private final class TranscribeCppDownloadOperation: NSObject, URLSessionDataDele
                 if !shouldAppend {
                     totalBytesWritten = 0
                     lastReportedFraction = 0
+                    lastReportedAt = nil
                 }
             }
             if requestedOffset > 0 && !shouldAppend {
@@ -231,8 +233,15 @@ private final class TranscribeCppDownloadOperation: NSObject, URLSessionDataDele
     private func progressToReport(for byteCount: Int64) -> Double? {
         guard expectedByteCount > 0 else { return nil }
         let fraction = min(max(Double(byteCount) / Double(expectedByteCount), 0), 1)
-        guard fraction == 1 || fraction - lastReportedFraction >= 0.005 else { return nil }
+        let now = ContinuousClock.now
+        // Cap UI updates at about four per second; each one redraws the model list.
+        if fraction < 1, let lastReportedAt {
+            guard fraction - lastReportedFraction >= 0.005,
+                lastReportedAt.duration(to: now) >= .milliseconds(250)
+            else { return nil }
+        }
         lastReportedFraction = fraction
+        lastReportedAt = now
         return fraction
     }
 
@@ -269,6 +278,9 @@ final class TranscribeCppModelManager: ObservableObject {
     var onModelsChanged: (() -> Void)?
 
     private var activeDownloadIDs: [String: UUID] = [:]
+    // Cached so list redraws don't hit the disk for every model.
+    private var installedStates: [String: Bool] = [:]
+    private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
     private let logger = Logger(
         subsystem: "com.prakashjoshipax.voiceink",
         category: "TranscribeCppModelManager"
@@ -281,7 +293,10 @@ final class TranscribeCppModelManager: ObservableObject {
     }
 
     func isModelDownloaded(named modelName: String) -> Bool {
-        TranscribeCppModelCatalog.artifact(for: modelName)?.installedModelFileURL != nil
+        if let cached = installedStates[modelName] { return cached }
+        let isInstalled = TranscribeCppModelCatalog.artifact(for: modelName)?.installedModelFileURL != nil
+        installedStates[modelName] = isInstalled
+        return isInstalled
     }
 
     func isModelDownloading(_ model: TranscribeCppModel) -> Bool {
@@ -292,7 +307,20 @@ final class TranscribeCppModelManager: ObservableObject {
         downloadStatuses[model.name]
     }
 
-    func downloadModel(_ model: TranscribeCppModel) async {
+    func startDownload(_ model: TranscribeCppModel) {
+        guard activeDownloadTasks[model.name] == nil else { return }
+        activeDownloadTasks[model.name] = Task { [weak self] in
+            guard let self else { return }
+            await self.downloadModel(model)
+            self.activeDownloadTasks[model.name] = nil
+        }
+    }
+
+    func cancelDownload(_ model: TranscribeCppModel) {
+        activeDownloadTasks[model.name]?.cancel()
+    }
+
+    private func downloadModel(_ model: TranscribeCppModel) async {
         guard
             let artifact = TranscribeCppModelCatalog.artifact(for: model.name),
             activeDownloadIDs[model.name] == nil,
@@ -313,6 +341,7 @@ final class TranscribeCppModelManager: ObservableObject {
             if activeDownloadIDs[model.name] == downloadID {
                 activeDownloadIDs[model.name] = nil
                 downloadStatuses[model.name] = nil
+                installedStates[model.name] = nil
                 onModelsChanged?()
             }
         }
@@ -336,7 +365,8 @@ final class TranscribeCppModelManager: ObservableObject {
             }
             try Task.checkCancellation()
         } catch is CancellationError {
-            logger.notice("\(model.displayName, privacy: .public) download paused")
+            try? FileManager.default.removeItem(at: partialURL)
+            logger.notice("\(model.displayName, privacy: .public) download cancelled")
             return
         } catch {
             reportFailure(error, for: model)
@@ -353,15 +383,21 @@ final class TranscribeCppModelManager: ObservableObject {
             guard regularFileSize(at: partialURL) == artifact.expectedFileSize else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            let checksum = try await Task.detached(priority: .utility) {
-                try Self.sha256(of: partialURL)
-            }.value
+            let checksumTask = Task.detached(priority: .utility) {
+                try await Self.sha256(of: partialURL)
+            }
+            let checksum = try await withTaskCancellationHandler {
+                try await checksumTask.value
+            } onCancel: {
+                checksumTask.cancel()
+            }
             try Task.checkCancellation()
             guard checksum == artifact.expectedSHA256 else {
                 throw CocoaError(.fileReadCorruptFile)
             }
         } catch is CancellationError {
-            logger.notice("\(model.displayName, privacy: .public) verification paused")
+            try? FileManager.default.removeItem(at: partialURL)
+            logger.notice("\(model.displayName, privacy: .public) verification cancelled")
             return
         } catch {
             try? FileManager.default.removeItem(at: partialURL)
@@ -370,18 +406,24 @@ final class TranscribeCppModelManager: ObservableObject {
         }
 
         do {
+            try Task.checkCancellation()
             // Commit the checksum first so the final model move makes the installation visible atomically.
             try artifact.expectedSHA256.write(
                 to: artifact.checksumFileURL,
                 atomically: true,
                 encoding: .utf8
             )
+            try Task.checkCancellation()
             try? FileManager.default.removeItem(at: artifact.modelFileURL)
             try FileManager.default.moveItem(at: partialURL, to: artifact.modelFileURL)
             guard artifact.installedModelFileURL != nil else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             logger.notice("\(model.displayName, privacy: .public) installed successfully")
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: partialURL)
+            try? FileManager.default.removeItem(at: artifact.checksumFileURL)
+            logger.notice("\(model.displayName, privacy: .public) installation cancelled")
         } catch {
             if !artifact.modelFileIsValid(in: artifact.modelDirectory) {
                 try? FileManager.default.removeItem(at: artifact.modelFileURL)
@@ -446,6 +488,7 @@ final class TranscribeCppModelManager: ObservableObject {
         guard let artifact = TranscribeCppModelCatalog.artifact(for: model.name) else { return }
         objectWillChange.send()
         artifact.removeInstalledFiles()
+        installedStates[model.name] = nil
         NotificationCenter.default.post(
             name: .transcribeCppModelDeleted,
             object: nil,
@@ -485,7 +528,7 @@ final class TranscribeCppModelManager: ObservableObject {
     private func reportFailure(_ error: Error, for model: TranscribeCppModel) {
         logger.error("\(model.displayName, privacy: .public) download failed: \(error, privacy: .public)")
         NotificationManager.shared.showNotification(
-            title: "\(model.displayName) download failed",
+            title: String(localized: "\(model.displayName) download failed"),
             type: .error
         )
     }
@@ -504,12 +547,13 @@ final class TranscribeCppModelManager: ObservableObject {
         return error is URLError
     }
 
-    nonisolated private static func sha256(of fileURL: URL) throws -> String {
+    nonisolated private static func sha256(of fileURL: URL) async throws -> String {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
 
         var hasher = SHA256()
         while let data = try handle.read(upToCount: 8 * 1_024 * 1_024), !data.isEmpty {
+            try Task.checkCancellation()
             hasher.update(data: data)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()

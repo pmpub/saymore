@@ -22,17 +22,24 @@ enum CloudTranscriptionSettings {
     }
 }
 
+enum OnboardingSettings {
+    static let completedV2Key = "hasCompletedOnboardingV2"
+    static let preparedV2Key = "hasPreparedOnboardingV2"
+}
+
 enum AppDefaults {
     static func registerDefaults() {
+        AutoLearnSettings.registerDefaults()
         UserDefaults.standard.register(defaults: [
             // Onboarding & General
-            "hasCompletedOnboardingV2": false,
-            "hasPreparedOnboardingV2": false,
+            OnboardingSettings.completedV2Key: false,
+            OnboardingSettings.preparedV2Key: false,
             "enableAnnouncements": true,
 
             // Clipboard
             "restoreClipboardAfterPaste": true,
             "clipboardRestoreDelay": 2.0,
+            SmartPunctuation.settingsKey: false,
             "useAppleScriptPaste": false,
 
             // Audio & Media
@@ -64,15 +71,11 @@ enum AppDefaults {
             "IsMenuBarOnly": false,
             AppAppearancePreference.userDefaultsKey: AppAppearancePreference.system.rawValue,
             AppLanguagePreference.userDefaultsKey: AppLanguagePreference.systemValue,
-            // Shortcuts
-            "isMiddleClickToggleEnabled": false,
-            "middleClickActivationDelay": 200,
-
             // Enhancement
-            "SkipShortEnhancement": true,
+            "SkipShortEnhancement": false,
             "ShortEnhancementWordThreshold": 3,
-            "EnhancementTimeoutSeconds": 7,
-            "EnhancementRetryOnTimeout": true,
+            EnhancementRequestSettings.timeoutKey: EnhancementRequestSettings.defaultTimeoutSeconds,
+            EnhancementRequestSettings.retryOnTimeoutKey: EnhancementRequestSettings.defaultRetryOnTimeout,
 
             // Model
             "PrewarmModelOnWake": true,

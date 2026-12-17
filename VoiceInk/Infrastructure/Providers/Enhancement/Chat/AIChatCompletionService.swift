@@ -1,17 +1,25 @@
 import Foundation
 import LLMkit
 
+struct AIChatCompletionResult: Sendable {
+    let text: String
+    let openRouterCompletion: OpenRouterCompletion?
+}
+
 extension AIService {
-    func completeChat(
+    func performChatCompletion(
         provider: AIProvider,
         modelName: String?,
         messages: [ChatMessage],
         systemPrompt: String? = nil,
-        timeout: TimeInterval = 30
-    ) async throws -> String {
+        localUserPrompt: String? = nil,
+        timeout: TimeInterval = 30,
+        retryOnTimeout: Bool = false
+    ) async throws -> AIChatCompletionResult {
         let resolvedModel = modelName?.isEmpty == false ? modelName! : selectedModel(for: provider)
 
         let result: String
+        var openRouterCompletion: OpenRouterCompletion? = nil
         switch provider {
         case .gemini:
             result = try await GeminiLLMClient.chatCompletion(
@@ -21,7 +29,8 @@ extension AIService {
                 systemPrompt: systemPrompt,
                 thinkingLevel: ReasoningConfig.geminiThinkingLevel(for: resolvedModel),
                 store: false,
-                timeout: timeout
+                timeout: timeout,
+                retryOnTimeout: retryOnTimeout
             )
         case .anthropic:
             result = try await AnthropicLLMClient.chatCompletion(
@@ -29,8 +38,33 @@ extension AIService {
                 model: resolvedModel,
                 messages: messages,
                 systemPrompt: systemPrompt,
-                timeout: timeout
+                timeout: timeout,
+                retryOnTimeout: retryOnTimeout
             )
+        case .openRouter:
+            let policy = OpenRouterRequestPolicy.lowLatency(
+                modelName: resolvedModel,
+                modelMetadata: openRouterModelMetadata(for: resolvedModel)
+            )
+            let completion = try await OpenRouterClient.chatCompletion(
+                apiKey: try chatAPIKey(for: provider, modelName: resolvedModel),
+                model: policy.model,
+                messages: messages,
+                systemPrompt: systemPrompt,
+                temperature: policy.temperature,
+                reasoning: policy.reasoning,
+                provider: policy.provider,
+                includeRouterMetadata: true,
+                appReferer: URL(string: "https://tryvoiceink.com"),
+                appTitle: "VoiceInk",
+                timeout: timeout,
+                retryOnTimeout: retryOnTimeout
+            )
+            guard !OpenRouterRequestPolicy.outputWasTruncated(finishReason: completion.finishReason) else {
+                throw EnhancementError.outputTruncated
+            }
+            result = completion.text
+            openRouterCompletion = completion
         case .custom:
             guard
                 let customConfiguration = CustomAIProviderManager.shared.requestConfiguration(forModel: resolvedModel),
@@ -45,7 +79,8 @@ extension AIService {
                 messages: messages,
                 systemPrompt: systemPrompt,
                 temperature: 0.3,
-                timeout: timeout
+                timeout: timeout,
+                retryOnTimeout: retryOnTimeout
             )
         case .voiceInkRefine:
             throw EnhancementError.customError(
@@ -53,15 +88,16 @@ extension AIService {
             )
         case .ollama:
             result = try await enhanceWithOllama(
-                text: chatPrompt(from: messages),
+                text: localUserPrompt ?? chatPrompt(from: messages),
                 systemPrompt: systemPrompt ?? "",
                 model: resolvedModel,
-                timeout: timeout
+                timeout: timeout,
+                retryOnTimeout: retryOnTimeout
             )
         case .localCLI:
             result = try await enhanceWithLocalCLI(
                 systemPrompt: systemPrompt ?? "",
-                userPrompt: chatPrompt(from: messages)
+                userPrompt: localUserPrompt ?? chatPrompt(from: messages)
             )
         default:
             guard let baseURL = URL(string: provider.baseURL) else {
@@ -84,11 +120,36 @@ extension AIService {
                 temperature: 0.3,
                 reasoningEffort: reasoningEffort,
                 extraBody: extraBody,
-                timeout: timeout
+                timeout: timeout,
+                retryOnTimeout: retryOnTimeout
             )
         }
 
-        return AIEnhancementOutputFilter.filter(result)
+        return AIChatCompletionResult(text: result, openRouterCompletion: openRouterCompletion)
+    }
+
+    func completeChat(
+        provider: AIProvider,
+        modelName: String?,
+        messages: [ChatMessage],
+        systemPrompt: String? = nil,
+        timeout: TimeInterval = 30,
+        retryOnTimeout: Bool = false
+    ) async throws -> String {
+        let completion = try await performChatCompletion(
+            provider: provider,
+            modelName: modelName,
+            messages: messages,
+            systemPrompt: systemPrompt,
+            timeout: timeout,
+            retryOnTimeout: retryOnTimeout
+        )
+        let result = completion.text
+        let filteredResult = AIEnhancementOutputFilter.filter(result)
+        guard provider != .openRouter || !filteredResult.isEmpty else {
+            throw EnhancementError.enhancementFailed
+        }
+        return filteredResult
     }
 
     private func chatAPIKey(for provider: AIProvider, modelName: String) throws -> String {

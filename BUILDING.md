@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- macOS 14.4 or later
-- Xcode with Command Line Tools
+- macOS 15.0 or later
+- Xcode with Swift 6.2 or later and Command Line Tools
 - Git
 
 ## Local Build

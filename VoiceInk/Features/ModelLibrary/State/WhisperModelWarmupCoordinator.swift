@@ -26,15 +26,11 @@ final class WhisperModelWarmupCoordinator: ObservableObject {
             do {
                 try await runWarmup(for: model, whisperModelManager: whisperModelManager)
             } catch {
-                await MainActor.run {
-                    whisperModelManager.logger.error(
-                        "❌ Warmup failed for \(model.name, privacy: .public): \(error, privacy: .public)")
-                }
+                whisperModelManager.logger.error(
+                    "❌ Warmup failed for \(model.name, privacy: .public): \(error, privacy: .public)")
             }
 
-            await MainActor.run {
-                self.warmingModels.remove(model.name)
-            }
+            _ = warmingModels.remove(model.name)
         }
     }
 
@@ -65,6 +61,6 @@ final class WhisperModelWarmupCoordinator: ObservableObject {
     }
 
     private func shouldWarmup(modelName: String) -> Bool {
-        !modelName.contains("q5") && !modelName.contains("q8")
+        WhisperModelFile.hasCoreMLEncoder(modelNamed: modelName)
     }
 }

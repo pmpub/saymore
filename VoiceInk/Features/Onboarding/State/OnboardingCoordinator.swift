@@ -288,7 +288,7 @@ final class OnboardingCoordinator: ObservableObject {
     var onboardingTranscriptionProviderOptions: [any CloudProvider] {
         let preferredOrder = [
             "AssemblyAI", "Cartesia", "Deepgram", "ElevenLabs", "Soniox",
-            "Speechmatics", "xAI", "Mistral", "Groq", "Gemini",
+            "Speechmatics", "xAI", "Mistral", "Groq", "Gemini", "Zoom Scribe",
         ]
 
         return CloudProviderRegistry.allProviders.sorted { first, second in
@@ -320,7 +320,7 @@ final class OnboardingCoordinator: ObservableObject {
     }
 
     var selectedOnboardingTranscriptionModelName: String? {
-        selectedOnboardingTranscriptionModel?.name
+        selectedOnboardingTranscriptionModel?.selectionKey
     }
 
     var selectedOnboardingTranscriptionUsesRealtime: Bool {
@@ -391,7 +391,7 @@ final class OnboardingCoordinator: ObservableObject {
     var requiredTranscriptionModel: FluidAudioModel? {
         TranscriptionModelRegistry.models
             .compactMap { $0 as? FluidAudioModel }
-            .first { $0.name == "parakeet-tdt-0.6b-v3" }
+            .first { $0.name == StarterModeFactory.defaultTranscriptionModelName }
     }
 
     func selectedOnboardingTranscriptionProviderKeyBinding() -> Binding<String> {

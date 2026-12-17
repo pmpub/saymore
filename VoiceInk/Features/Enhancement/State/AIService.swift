@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import LLMkit
 
-enum AIProvider: String, CaseIterable {
+enum AIProvider: String, CaseIterable, Sendable {
     case cerebras = "Cerebras"
     case groq = "Groq"
     case gemini = "Gemini"
@@ -63,17 +63,17 @@ enum AIProvider: String, CaseIterable {
     var defaultModel: String {
         switch self {
         case .cerebras:
-            return "gpt-oss-120b"
+            return "qwen-3.8-27b"
         case .groq:
-            return "openai/gpt-oss-120b"
+            return "qwen/qwen3.8-27b"
         case .gemini:
-            return "gemini-3.7-flash"
+            return "gemini-3.8-flash"
         case .anthropic:
-            return "claude-sonnet-5"
+            return "claude-sonnet-5-5"
         case .deepSeek:
             return "deepseek-chat"
         case .openAI:
-            return "gpt-5.6-luna"
+            return "gpt-6-luna"
         case .mistral:
             return "mistral-small-latest"
         case .elevenLabs:
@@ -81,13 +81,13 @@ enum AIProvider: String, CaseIterable {
         case .deepgram:
             return "whisper-1"
         case .soniox:
-            return "stt-async-v5"
+            return "stt-async-v6"
         case .speechmatics:
             return "speechmatics-enhanced"
         case .assemblyAI:
             return "universal-3-5-pro"
         case .voiceInkRefine:
-            return VoiceInkRefineService.modelName
+            return VoiceInkRefineService.defaultModelName
         case .ollama:
             return UserDefaults.standard.string(forKey: "ollamaSelectedModel") ?? "mistral"
         case .localCLI:
@@ -95,7 +95,7 @@ enum AIProvider: String, CaseIterable {
         case .custom:
             return CustomAIProviderManager.shared.defaultModelName
         case .openRouter:
-            return "openai/gpt-oss-120b"
+            return "qwen/qwen3.8-27b"
         }
     }
 
@@ -103,17 +103,18 @@ enum AIProvider: String, CaseIterable {
         switch self {
         case .cerebras:
             return [
+                "qwen-3.8-27b",
                 "gpt-oss-120b",
-                "gemma-4-31b",
-                "zai-glm-4.7",
             ]
         case .groq:
             return [
+                "qwen/qwen3.8-27b",
                 "openai/gpt-oss-120b",
                 "openai/gpt-oss-20b",
             ]
         case .gemini:
             return [
+                "gemini-3.8-flash",
                 "gemini-3.7-flash",
                 "gemini-3.6-flash",
                 "gemini-3.5-flash-lite",
@@ -124,8 +125,8 @@ enum AIProvider: String, CaseIterable {
             ]
         case .anthropic:
             return [
-                "claude-sonnet-5",
-                "claude-haiku-4-5",
+                "claude-sonnet-5-5",
+                "claude-haiku-5-5",
             ]
         case .deepSeek:
             return [
@@ -134,6 +135,8 @@ enum AIProvider: String, CaseIterable {
             ]
         case .openAI:
             return [
+                "gpt-6-luna",
+                "gpt-6-sol",
                 "gpt-5.6-luna",
                 "gpt-5.6-terra",
                 "gpt-5.6-sol",
@@ -149,20 +152,21 @@ enum AIProvider: String, CaseIterable {
             return [
                 "mistral-small-latest",
                 "mistral-medium-latest",
+                "mistral-large-4",
                 "mistral-large-latest",
             ]
         case .elevenLabs:
-            return ["scribe_v2"]
+            return ["scribe_v2", "scribe_v2_medical"]
         case .deepgram:
             return ["whisper-1"]
         case .soniox:
-            return ["stt-async-v5"]
+            return ["stt-async-v6"]
         case .speechmatics:
             return ["speechmatics-enhanced"]
         case .assemblyAI:
             return ["universal-3-5-pro"]
         case .voiceInkRefine:
-            return [VoiceInkRefineService.modelName]
+            return VoiceInkRefineModel.allCases.map(\.rawValue)
         case .ollama:
             return []
         case .localCLI:
@@ -189,6 +193,15 @@ enum AIProvider: String, CaseIterable {
             return false
         default:
             return true
+        }
+    }
+
+    var supportsCustomModelID: Bool {
+        switch self {
+        case .cerebras, .groq, .gemini, .anthropic, .deepSeek, .openAI, .mistral:
+            return true
+        default:
+            return false
         }
     }
 }
@@ -227,7 +240,7 @@ class AIService: ObservableObject {
                 if selectedProvider == .localCLI {
                     self.isAPIKeyValid = localCLIService.isConfigured
                 } else if selectedProvider == .voiceInkRefine {
-                    self.isAPIKeyValid = voiceInkRefineService.isAvailableInModes
+                    self.isAPIKeyValid = VoiceInkRefineService.isAnyAvailableInModes
                 } else {
                     self.isAPIKeyValid = true
                 }
@@ -243,13 +256,14 @@ class AIService: ObservableObject {
 
     @Published private var selectedModels: [AIProvider: String] = [:]
     private let userDefaults = UserDefaults.standard
-    let voiceInkRefineService = VoiceInkRefineService.shared
     private lazy var ollamaService = OllamaService()
     private lazy var localCLIService = LocalCLIService()
     private var apiKeyChangeObserver: NSObjectProtocol?
     private var voiceInkRefineObserver: AnyCancellable?
 
     @Published private var openRouterModels: [String] = []
+    @Published private var openRouterModelCatalog: [OpenRouterModel] = []
+    private var isOpenRouterCatalogRefreshing = false
     @Published private(set) var isOllamaRefreshing = false
 
     var connectedProviders: [AIProvider] {
@@ -261,7 +275,7 @@ class AIService: ObservableObject {
             if provider == .custom {
                 return CustomAIProviderManager.shared.hasConfiguredModels
             } else if provider == .voiceInkRefine {
-                return voiceInkRefineService.isAvailableInModes
+                return VoiceInkRefineService.isAnyAvailableInModes
             } else if provider == .ollama {
                 return ollamaService.isConnected
             } else if provider == .localCLI {
@@ -275,12 +289,13 @@ class AIService: ObservableObject {
 
     var currentModel: String {
         if selectedProvider == .voiceInkRefine {
-            return selectedProvider.defaultModel
+            return VoiceInkRefineService.resolvedModelName(selectedModels[.voiceInkRefine])
         }
 
         if let selectedModel = selectedModels[selectedProvider],
             !selectedModel.isEmpty,
-            (selectedProvider == .ollama && !selectedModel.isEmpty) || availableModels.contains(selectedModel)
+            (selectedProvider.supportsCustomModelID || selectedProvider == .ollama
+                || availableModels.contains(selectedModel))
         {
             return selectedModel
         }
@@ -289,13 +304,23 @@ class AIService: ObservableObject {
 
     func selectedModel(for provider: AIProvider) -> String {
         if provider == .voiceInkRefine {
-            return provider.defaultModel
+            return VoiceInkRefineService.resolvedModelName(selectedModels[.voiceInkRefine])
         }
 
         if let selectedModel = selectedModels[provider], !selectedModel.isEmpty {
             return selectedModel
         }
         return provider.defaultModel
+    }
+
+    func customModelID(for provider: AIProvider) -> String {
+        guard provider.supportsCustomModelID else { return "" }
+        let key = "\(provider.rawValue)CustomModelID"
+        if let savedModel = userDefaults.string(forKey: key), !savedModel.isEmpty {
+            return savedModel
+        }
+        let selectedModel = selectedModel(for: provider)
+        return provider.availableModels.contains(selectedModel) ? "" : selectedModel
     }
 
     var availableModels: [String] {
@@ -347,7 +372,7 @@ class AIService: ObservableObject {
             if selectedProvider == .localCLI {
                 self.isAPIKeyValid = localCLIService.isConfigured
             } else if selectedProvider == .voiceInkRefine {
-                self.isAPIKeyValid = voiceInkRefineService.isAvailableInModes
+                self.isAPIKeyValid = VoiceInkRefineService.isAnyAvailableInModes
             } else {
                 self.isAPIKeyValid = true
             }
@@ -356,21 +381,24 @@ class AIService: ObservableObject {
         loadSavedModelSelections()
         loadSavedOpenRouterModels()
 
-        voiceInkRefineObserver = voiceInkRefineService.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
+        // Observe installation state without forwarding every progress update to the entire scene.
+        voiceInkRefineObserver = Publishers.MergeMany(
+            VoiceInkRefineService.all.map { $0.$isDownloaded.removeDuplicates().dropFirst() }
+        )
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
 
-                if self.selectedProvider == .voiceInkRefine {
-                    let isAvailable = self.voiceInkRefineService.isAvailableInModes
-                    if self.isAPIKeyValid != isAvailable {
-                        self.isAPIKeyValid = isAvailable
-                        return
+                    if self.selectedProvider == .voiceInkRefine {
+                        let isAvailable = VoiceInkRefineService.isAnyAvailableInModes
+                        if self.isAPIKeyValid != isAvailable {
+                            self.isAPIKeyValid = isAvailable
+                        }
                     }
-                }
 
-                self.objectWillChange.send()
+                    self.objectWillChange.send()
+                }
             }
-        }
 
         apiKeyChangeObserver = NotificationCenter.default.addObserver(
             forName: .aiProviderKeyChanged,
@@ -378,7 +406,8 @@ class AIService: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.reloadSelectedProviderConfiguration()
+                guard let self else { return }
+                self.reloadSelectedProviderConfiguration()
             }
         }
     }
@@ -397,9 +426,7 @@ class AIService: ObservableObject {
         }
 
         let selectedModelKey = "\(selectedProvider.rawValue)SelectedModel"
-        if selectedProvider == .voiceInkRefine {
-            selectedModels[selectedProvider] = selectedProvider.defaultModel
-        } else if let savedModel = userDefaults.string(forKey: selectedModelKey), !savedModel.isEmpty {
+        if let savedModel = userDefaults.string(forKey: selectedModelKey), !savedModel.isEmpty {
             selectedModels[selectedProvider] = savedModel
         }
 
@@ -416,7 +443,7 @@ class AIService: ObservableObject {
             if selectedProvider == .localCLI {
                 isAPIKeyValid = localCLIService.isConfigured
             } else if selectedProvider == .voiceInkRefine {
-                isAPIKeyValid = voiceInkRefineService.isAvailableInModes
+                isAPIKeyValid = VoiceInkRefineService.isAnyAvailableInModes
             } else {
                 isAPIKeyValid = true
             }
@@ -425,11 +452,6 @@ class AIService: ObservableObject {
 
     private func loadSavedModelSelections() {
         for provider in AIProvider.allCases {
-            if provider == .voiceInkRefine {
-                selectedModels[provider] = provider.defaultModel
-                continue
-            }
-
             let key = "\(provider.rawValue)SelectedModel"
             if let savedModel = userDefaults.string(forKey: key), !savedModel.isEmpty {
                 selectedModels[provider] = savedModel
@@ -438,13 +460,43 @@ class AIService: ObservableObject {
     }
 
     private func loadSavedOpenRouterModels() {
-        if let savedModels = userDefaults.array(forKey: "openRouterModels") as? [String] {
-            openRouterModels = savedModels
+        if let catalog = OpenRouterCatalogStore.shared.models(for: .enhancement) {
+            openRouterModelCatalog = catalog
+            openRouterModels = catalog.filter(isOpenRouterEnhancementModel).map(\.id)
+            reconcileOpenRouterSelection(selectInitialIfNeeded: true)
+            return
         }
+
+        openRouterModels = OpenRouterCatalogStore.shared.legacyEnhancementModelIDs
     }
 
     private func saveOpenRouterModels() {
-        userDefaults.set(openRouterModels, forKey: "openRouterModels")
+        OpenRouterCatalogStore.shared.saveLegacyEnhancementModelIDs(openRouterModels)
+        try? OpenRouterCatalogStore.shared.save(openRouterModelCatalog, for: .enhancement)
+    }
+
+    private func isOpenRouterEnhancementModel(_ model: OpenRouterModel) -> Bool {
+        guard let architecture = model.architecture else { return true }
+        return architecture.inputModalities.contains("text")
+            && architecture.outputModalities.contains("text")
+    }
+
+    @discardableResult
+    private func reconcileOpenRouterSelection(selectInitialIfNeeded: Bool = false) -> Bool {
+        let selected = selectedModels[.openRouter]
+        if let selected, openRouterModels.contains(selected) { return false }
+        guard selected != nil || (selectInitialIfNeeded && selectedProvider == .openRouter) else { return false }
+
+        if let replacement = openRouterModels.first(where: { $0 == AIProvider.openRouter.defaultModel })
+            ?? openRouterModels.first
+        {
+            selectedModels[.openRouter] = replacement
+            userDefaults.set(replacement, forKey: "OpenRouterSelectedModel")
+        } else {
+            selectedModels.removeValue(forKey: .openRouter)
+            userDefaults.removeObject(forKey: "OpenRouterSelectedModel")
+        }
+        return selected != selectedModels[.openRouter]
     }
 
     func selectModel(_ model: String) {
@@ -452,19 +504,25 @@ class AIService: ObservableObject {
     }
 
     func selectModel(_ model: String, for provider: AIProvider) {
-        guard !model.isEmpty else { return }
+        let resolvedInput = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolvedInput.isEmpty else { return }
 
         if provider == .custom {
-            guard CustomAIProviderManager.shared.applyConfiguration(forModel: model) else { return }
+            guard CustomAIProviderManager.shared.applyConfiguration(forModel: resolvedInput) else { return }
         }
 
-        let resolvedModel = provider == .voiceInkRefine ? provider.defaultModel : model
+        let resolvedModel =
+            provider == .voiceInkRefine && VoiceInkRefineModel(rawValue: resolvedInput) == nil
+            ? provider.defaultModel : resolvedInput
         selectedModels[provider] = resolvedModel
         let key = "\(provider.rawValue)SelectedModel"
         userDefaults.set(resolvedModel, forKey: key)
+        if provider.supportsCustomModelID, !provider.availableModels.contains(resolvedModel) {
+            userDefaults.set(resolvedModel, forKey: "\(provider.rawValue)CustomModelID")
+        }
 
         if provider == .ollama {
-            updateSelectedOllamaModel(model)
+            updateSelectedOllamaModel(resolvedModel)
         } else if provider == .custom {
             reloadSelectedProviderConfiguration()
         }
@@ -487,6 +545,7 @@ class AIService: ObservableObject {
                     self.isAPIKeyValid = true
                     APIKeyManager.shared.saveAPIKey(key, forProvider: self.selectedProvider.rawValue)
                     NotificationCenter.default.post(name: .aiProviderKeyChanged, object: nil)
+                    NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
                 } else {
                     self.isAPIKeyValid = false
                 }
@@ -558,42 +617,18 @@ class AIService: ObservableObject {
         return result
     }
 
-    func clearAPIKey() {
-        guard selectedProvider.requiresAPIKey else { return }
+    private static let ollamaRetryInterval: Duration = .seconds(10)
 
-        apiKey = ""
-        isAPIKeyValid = false
-        APIKeyManager.shared.deleteAPIKey(forProvider: selectedProvider.rawValue)
-        NotificationCenter.default.post(name: .aiProviderKeyChanged, object: nil)
-    }
-
-    func checkOllamaConnection(completion: @escaping (Bool) -> Void) {
-        Task { [weak self] in
-            guard let self = self else { return }
-            await self.refreshOllamaAvailability()
-            await MainActor.run {
-                completion(self.ollamaService.isConnected)
+    /// `retries` re-checks a failed check every 10 seconds, for an Ollama that is still starting.
+    func refreshOllamaAvailabilityInBackground(retries: Int = 0) {
+        Task { @MainActor [weak self] in
+            for attempt in 0...max(retries, 0) {
+                if attempt > 0 { try? await Task.sleep(for: Self.ollamaRetryInterval) }
+                guard let self else { return }
+                _ = await self.refreshOllamaAvailability()
+                if self.ollamaService.isConnected { return }
             }
         }
-    }
-
-    func fetchOllamaModels() async -> [OllamaModel] {
-        let result = await refreshOllamaAvailability()
-        return result.models
-    }
-
-    func refreshOllamaAvailabilityInBackground() {
-        Task { [weak self] in
-            guard let self else { return }
-            await self.refreshOllamaAvailability()
-        }
-    }
-
-    @MainActor
-    @discardableResult
-    func refreshOllamaConnectionAndModels() async -> [OllamaModel] {
-        let result = await refreshOllamaAvailability()
-        return result.models
     }
 
     @MainActor
@@ -662,14 +697,30 @@ class AIService: ObservableObject {
         }
     }
 
-    func enhanceWithOllama(text: String, systemPrompt: String, model: String? = nil, timeout: TimeInterval = 30)
-        async throws -> String
-    {
-        try await ollamaService.enhance(text, withSystemPrompt: systemPrompt, model: model, timeout: timeout)
+    func enhanceWithOllama(
+        text: String,
+        systemPrompt: String,
+        model: String? = nil,
+        timeout: TimeInterval = 30,
+        retryOnTimeout: Bool = false
+    ) async throws -> String {
+        try await ollamaService.enhance(
+            text,
+            withSystemPrompt: systemPrompt,
+            model: model,
+            timeout: timeout,
+            retryOnTimeout: retryOnTimeout
+        )
     }
 
-    func enhanceWithVoiceInkRefine(transcript: String) async throws -> String {
-        try await voiceInkRefineService.enhance(transcript: transcript)
+    func enhanceWithVoiceInkRefine(
+        transcript: String,
+        vocabulary: RecordingVocabulary,
+        modelName: String?
+    ) async throws -> String {
+        let service = VoiceInkRefineService.service(named: VoiceInkRefineService.resolvedModelName(modelName))
+            ?? VoiceInkRefineService.mini
+        return try await service.enhance(transcript: transcript, vocabulary: vocabulary)
     }
 
     func updateOllamaBaseURL(_ newURL: String) {
@@ -709,25 +760,38 @@ class AIService: ObservableObject {
         NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
     }
 
+    func openRouterModelMetadata(for modelName: String) -> OpenRouterModel? {
+        openRouterModelCatalog.first(where: { $0.id == modelName })
+    }
+
+    @MainActor
+    func fetchOpenRouterModelsIfNeededForMigration() async {
+        guard openRouterModelCatalog.isEmpty,
+            APIKeyManager.shared.hasAPIKey(forProvider: AIProvider.openRouter.rawValue)
+        else {
+            return
+        }
+
+        await fetchOpenRouterModels()
+    }
+
+    @MainActor
     func fetchOpenRouterModels() async {
+        guard !isOpenRouterCatalogRefreshing else { return }
+        isOpenRouterCatalogRefreshing = true
+        defer { isOpenRouterCatalogRefreshing = false }
+
         do {
-            let models = try await OpenRouterClient.fetchModels()
-            await MainActor.run {
-                self.openRouterModels = models
-                self.saveOpenRouterModels()
-                if self.selectedProvider == .openRouter && self.currentModel == self.selectedProvider.defaultModel
-                    && !models.isEmpty
-                {
-                    self.selectModel(models.first!)
-                }
-                self.objectWillChange.send()
+            let catalog = try await OpenRouterClient.fetchModelCatalog()
+            openRouterModelCatalog = catalog
+            openRouterModels = catalog.filter(isOpenRouterEnhancementModel).map(\.id)
+            saveOpenRouterModels()
+            if reconcileOpenRouterSelection(selectInitialIfNeeded: true) {
+                NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
             }
+            objectWillChange.send()
         } catch {
-            await MainActor.run {
-                self.openRouterModels = []
-                self.saveOpenRouterModels()
-                self.objectWillChange.send()
-            }
+            // Keep the last successful catalog during transient OpenRouter failures.
         }
     }
 }
