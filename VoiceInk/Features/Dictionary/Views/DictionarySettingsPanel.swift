@@ -1,6 +1,8 @@
+import AppKit
 import SwiftUI
 import Combine
 import SwiftData
+import UniformTypeIdentifiers
 
 struct AutoLearnSectionHeader: View {
     var body: some View {
@@ -33,6 +35,7 @@ struct DictionarySettingsPanel: View {
     @AppStorage(AutoLearnSettings.reviewerModelKey) private var reviewerModel = ""
     @AppStorage(AutoLearnSettings.aiReviewModeKey) private var aiReviewMode = AutoLearnSettings.AIReviewMode.automatic
     @StateObject private var reviewerAIService = AIService()
+    @ObservedObject private var fileSyncService = DictionaryFileSyncService.shared
     @State private var pendingReviewCount = 0
     @State private var isBackgroundReviewing = false
     @State private var isRequestingReview = false
@@ -82,6 +85,8 @@ struct DictionarySettingsPanel: View {
                 } header: {
                     Text("Dictionary Data")
                 }
+
+                fileSyncSection
             }
             .searchScrollTarget()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -491,6 +496,78 @@ struct DictionarySettingsPanel: View {
                 title: String(localized: "Import Failed"),
                 message: error.localizedDescription
             )
+        }
+    }
+
+    private var fileSyncSection: some View {
+        SettingsSection(
+            footer: "将词汇与替换规则实时双向合并到共享 JSON 文件（支持 SynologyDrive / iCloud Drive），两台电脑同时运行也不会损坏本地数据库。"
+        ) {
+            Toggle("实时文件同步（SynologyDrive / iCloud Drive）", isOn: $fileSyncService.isEnabled)
+
+            if fileSyncService.isEnabled {
+                LabeledContent("同步文件") {
+                    HStack(spacing: 8) {
+                        Text(
+                            fileSyncService.syncFilePath.isEmpty
+                                ? "未选择"
+                                : (fileSyncService.syncFilePath as NSString).abbreviatingWithTildeInPath
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 220, alignment: .trailing)
+
+                        Button("选择…") {
+                            chooseSyncFile()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                LabeledContent("同步状态") {
+                    HStack(spacing: 8) {
+                        if let error = fileSyncService.lastError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .lineLimit(2)
+                        } else if let syncedAt = fileSyncService.lastSyncedAt {
+                            Text("\(fileSyncService.lastStatusMessage) · \(syncedAt.formatted(date: .omitted, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(fileSyncService.lastStatusMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button("立即同步") {
+                            fileSyncService.syncNow(reason: "manual")
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        } header: {
+            Text("多设备词库同步")
+        }
+    }
+
+    @MainActor
+    private func chooseSyncFile() {
+        let panel = NSSavePanel()
+        panel.title = "选择或新建词库同步文件"
+        panel.nameFieldStringValue = "saymore-dictionary-sync.json"
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        if !fileSyncService.syncFilePath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: fileSyncService.resolvedFilePath())
+                .deletingLastPathComponent()
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            fileSyncService.syncFilePath = (url.path as NSString).abbreviatingWithTildeInPath
         }
     }
 

@@ -97,6 +97,7 @@ struct VoiceInkApp: App {
 
         container = resolvedContainer
         DictionaryService.cleanUpDictionaryContent(context: resolvedContainer.mainContext, source: "launch")
+        DictionaryFileSyncService.shared.configure(modelContext: resolvedContainer.mainContext)
 
         // Initialize services with proper sharing of instances
         let aiService = AIService()
